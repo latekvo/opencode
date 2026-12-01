@@ -246,17 +246,18 @@ export function placeNotice(
 ): TimelinePlacement {
   if (timeline === "next" && sessionEvent(message)) return "separate"
   const source = message.type === "synthetic" ? message.metadata?.source : undefined
+  // Subagent reports and messages from other sessions both come from agents.
+  const agent = source === "subagent" || source === "session"
 
-  const placement =
-    source === "subagent"
-      ? detail.subagents.placement
-      : source === "shell" && timeline === "next"
-        ? detail.shell.placement
-        : detail.notices.placement
+  const placement = agent
+    ? detail.subagents.placement
+    : source === "shell" && timeline === "next"
+      ? detail.shell.placement
+      : detail.notices.placement
 
   if (placement === "hidden") return timelineNoticeRequired(message) ? "separate" : "hidden"
 
-  return source === "subagent" || source === "shell" ? "separate" : placement
+  return agent || source === "shell" ? "separate" : placement
 }
 
 /** What the user did and what changed the session: a goal, a switch of agent, model or place, and a compaction. */

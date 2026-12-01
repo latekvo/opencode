@@ -1455,6 +1455,7 @@ declare module "opencode:plugin" {
       mcp_skills?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
+      session_send?: boolean
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
       video_generate?: boolean | {

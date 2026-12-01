@@ -52,7 +52,7 @@ const errored = (
 
 const backgroundShell = tool("shell", { command: "swift build", background: true })
 
-const report = (source: "shell" | "subagent", state = "completed") =>
+const report = (source: "shell" | "subagent" | "session", state = "completed") =>
   ({
     id: `${source}-report`,
     type: "synthetic",
@@ -155,6 +155,12 @@ describe("starting work that runs on follows its own setting", () => {
       "hidden",
     )
     expect(noticePlacement(custom({ notices: { placement: "hidden" } }), report("shell"))).toBe("separate")
+  })
+
+  test("a message from another session has its own row, and hides only where subagents do", () => {
+    expect(noticePlacement(preset("compact"), report("session"))).toBe("separate")
+    expect(noticePlacement(preset("quiet"), report("session"))).toBe("separate")
+    expect(noticePlacement(preset("text-only"), report("session"))).toBe("hidden")
   })
 
   test("a failed report shows even where its setting hides it", () => {
