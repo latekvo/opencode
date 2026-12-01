@@ -725,7 +725,7 @@ describe("Session-owned handles", () => {
       const handle = fixture.sessions.forSession(sessionID)
       const boundary = yield* handle.synthetic({ text: "Revert boundary", resume: false })
       yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
-      yield* handle.revert.stage({ messageID: boundary.id, files: false })
+      yield* handle.revert.stage({ messageID: boundary.id })
       const destination = Location.Ref.make({ directory: AbsolutePath.make("/project/moved") })
       yield* fixture.bus.publish(SessionEvent.Moved, {
         sessionID,
@@ -734,7 +734,7 @@ describe("Session-owned handles", () => {
         subpath: RelativePath.make("moved"),
       })
 
-      yield* handle.revert.stage({ messageID: boundary.id, files: false })
+      yield* handle.revert.stage({ messageID: boundary.id })
       yield* handle.revert.clear()
 
       expect(captures).toEqual([source, destination])
@@ -771,37 +771,38 @@ describe("SessionPrompt preparation", () => {
 })
 
 describe("SessionRevert operations", () => {
+  const recordSnapshots = (calls: string[]) =>
+    Layer.mock(Snapshot.Service, {
+      capture: () =>
+        Effect.sync(() => {
+          calls.push("capture")
+          return Snapshot.ID.make("captured-tree")
+        }),
+      diff: () =>
+        Effect.sync(() => {
+          calls.push("diff")
+          return []
+        }),
+      restore: () =>
+        Effect.sync(() => {
+          calls.push("restore")
+        }),
+    })
+
   it.live("captures snapshots when staging and restores them when clearing", () =>
     Effect.gen(function* () {
       const calls: string[] = []
-      const fixture = yield* setup({
-        snapshot: () =>
-          Layer.mock(Snapshot.Service, {
-            capture: () =>
-              Effect.sync(() => {
-                calls.push("capture")
-                return Snapshot.ID.make("captured-tree")
-              }),
-            diff: () =>
-              Effect.sync(() => {
-                calls.push("diff")
-                return []
-              }),
-            restore: () =>
-              Effect.sync(() => {
-                calls.push("restore")
-              }),
-          }),
-      })
+      const fixture = yield* setup({ snapshot: () => recordSnapshots(calls) })
       const handle = fixture.sessions.forSession(sessionID)
       const boundary = yield* handle.synthetic({ text: "Revert boundary", resume: false })
       yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
       expect(calls).toEqual([])
       const session = yield* handle.get()
-      yield* SessionRevert.stage({ session, messageID: boundary.id, files: false }).pipe(
+      yield* SessionRevert.stage({ session, messageID: boundary.id }).pipe(
         Effect.provideService(Instance.Service, fixture.instances),
       )
-      expect(calls).toEqual(["capture", "capture", "diff"])
+      // No step after the boundary changed a file, so nothing is restored or compared.
+      expect(calls).toEqual(["capture"])
 
       const staged = yield* handle.get()
       expect(staged.revert?.snapshot).toBe(Snapshot.ID.make("captured-tree"))
@@ -809,7 +810,28 @@ describe("SessionRevert operations", () => {
       const cleared = yield* handle.get()
       expect(cleared.revert).toBeUndefined()
       yield* SessionRevert.clear(cleared).pipe(Effect.provideService(Instance.Service, fixture.instances))
-      expect(calls).toEqual(["capture", "capture", "diff", "restore"])
+      expect(calls).toEqual(["capture", "restore"])
+    }),
+  )
+
+  it.live("stages and clears a revert without files without touching snapshots", () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+      const fixture = yield* setup({ snapshot: () => recordSnapshots(calls) })
+      const handle = fixture.sessions.forSession(sessionID)
+      const boundary = yield* handle.synthetic({ text: "Revert boundary", resume: false })
+      yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
+      const session = yield* handle.get()
+      yield* SessionRevert.stage({ session, messageID: boundary.id, files: false }).pipe(
+        Effect.provideService(Instance.Service, fixture.instances),
+      )
+
+      const staged = yield* handle.get()
+      expect(staged.revert).toMatchObject({ messageID: boundary.id, files: [] })
+      expect(staged.revert?.snapshot).toBeUndefined()
+      yield* SessionRevert.clear(staged).pipe(Effect.provideService(Instance.Service, fixture.instances))
+      expect((yield* handle.get()).revert).toBeUndefined()
+      expect(calls).toEqual([])
     }),
   )
 })

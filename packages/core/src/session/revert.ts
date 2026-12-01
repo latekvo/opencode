@@ -30,7 +30,8 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
 
   return yield* Effect.gen(function* () {
     const snapshot = yield* Snapshot.Service
-    const original = input.session.revert?.snapshot ?? (yield* snapshot.capture())
+    // A revert without files changes none, so it needs no snapshot to put them back from.
+    const original = input.session.revert?.snapshot ?? (input.files === false ? undefined : yield* snapshot.capture())
     const next = yield* plan(database.db, { sessionID: input.session.id, messageID: input.messageID })
     const restore = new Map<RelativePath, Snapshot.ID>()
     if (original) {
@@ -39,9 +40,10 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
     if (input.files !== false) for (const [file, tree] of next) restore.set(file, tree)
     if (restore.size) yield* snapshot.restore({ files: restore })
     const paths = input.files === false ? [] : Array.from(next.keys())
-    const files = original
-      ? yield* snapshot.diff({ from: original, to: (yield* snapshot.capture()) ?? original, paths })
-      : []
+    const files =
+      original && paths.length > 0
+        ? yield* snapshot.diff({ from: original, to: (yield* snapshot.capture()) ?? original, paths })
+        : []
     const revert = {
       messageID: input.messageID,
       snapshot: original,
