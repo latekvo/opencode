@@ -2844,6 +2844,7 @@ export type ConfigEntry =
           session_send?: boolean
           google_ai_plan?: boolean
           browser_stream_tunnel?: boolean
+          sticky_prompt?: boolean
           video_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
           part_rows?: boolean
           image_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }

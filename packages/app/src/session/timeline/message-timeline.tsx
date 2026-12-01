@@ -208,6 +208,26 @@ function MessageTimelineView(
   const turnPadding = () => "px-4 md:px-6"
   const showHeader = createMemo(() => !props.hideHeader && (props.data.showHeader() || workspaceSession()))
   const messageByID = projection.messageByID
+  const sessionData = useData()
+
+  const presentation = (message: SessionMessageUser) => {
+    const value = readPromptPresentation(message.metadata)
+    const parsed = value ? undefined : parseCommentNote(message.text)
+    const voice = parseVoiceDelegation(value?.displayText ?? message.text)
+
+    return {
+      displayText: voice ? (voice.framing ?? voice.instruction) : value?.displayText,
+      comments: value?.comments ?? (parsed ? [parsed] : []),
+      references: value?.attachments,
+      voice: !!voice,
+    }
+  }
+
+  const promptText = (id: string) => {
+    const message = messageByID().get(id)
+
+    return message?.type === "user" ? (presentation(message).displayText ?? message.text) : ""
+  }
 
   const laneSpacing = createMemo(() => {
     if (!props.next) return
@@ -298,6 +318,7 @@ function MessageTimelineView(
     setScrollToEnd: props.setScrollToEnd,
     setPage: props.setPage,
     reveal: props.reveal,
+    stickyPrompt: (id) => sessionData.flag("sticky_prompt") && !!promptText(id),
   })
 
   const VirtualizedTimeline = virtualized.View
@@ -349,18 +370,7 @@ function MessageTimelineView(
     sessionID: () => sessionID()!,
     status: sessionStatus,
     projection,
-    presentation: (message: SessionMessageUser) => {
-      const value = readPromptPresentation(message.metadata)
-      const parsed = value ? undefined : parseCommentNote(message.text)
-      const voice = parseVoiceDelegation(value?.displayText ?? message.text)
-
-      return {
-        displayText: voice ? (voice.framing ?? voice.instruction) : value?.displayText,
-        comments: value?.comments ?? (parsed ? [parsed] : []),
-        references: value?.attachments,
-        voice: !!voice,
-      }
-    },
+    presentation,
     actions: props.actions,
     timelineDetail: props.data.timelineDetail,
     disclosure: virtualized.disclosure,
@@ -618,6 +628,24 @@ function MessageTimelineView(
             )
           }}
         </Show>
+      )}
+      stickyPrompt={(id) => (
+        <div
+          class={turnPadding()}
+          classList={{ "min-w-0 w-full max-w-full": true, "md:max-w-session md:mx-auto": props.centered }}
+        >
+          <button
+            type="button"
+            aria-label={language.t("session.messages.scrollToPrompt", { prompt: promptText(id) })}
+            class="ms-auto flex w-fit max-w-[min(82%,64ch)] cursor-pointer items-start gap-1.5 rounded-[10px] bg-v2-background-bg-layer-02 px-3 py-2 text-start text-[length:var(--font-size-base)] leading-[var(--line-height-large)] text-v2-text-text-base hover:bg-[linear-gradient(var(--v2-overlay-simple-overlay-hover),var(--v2-overlay-simple-overlay-hover))] active:bg-[linear-gradient(var(--v2-overlay-simple-overlay-pressed),var(--v2-overlay-simple-overlay-pressed))]"
+            onClick={virtualized.revealPrompt}
+          >
+            <Icon name="arrow-up" size="small" class="mt-[3.5px] shrink-0 text-v2-icon-icon-muted" />
+            <span dir="auto" class="line-clamp-2 min-w-0 whitespace-pre-wrap break-words">
+              {promptText(id)}
+            </span>
+          </button>
+        </div>
       )}
       headerInset={
         <Show when={!props.hideHeader}>

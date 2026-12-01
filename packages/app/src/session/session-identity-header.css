@@ -126,7 +126,7 @@
 }
 
 .session-header-fade {
-  top: 48px;
+  top: var(--sticky-accordion-top, 48px);
 }
 
 .session-header-separator {

@@ -1458,6 +1458,7 @@ declare module "opencode:plugin" {
       session_send?: boolean
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
+      sticky_prompt?: boolean
       video_generate?: boolean | {
         model?: string | {
           providerID: string
