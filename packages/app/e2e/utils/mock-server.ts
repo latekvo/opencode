@@ -117,6 +117,8 @@ export interface MockServerConfig {
   onFormReply?: (input: { sessionID: string; formID: string; body: unknown }) => void
   // Web search providers (`GET /api/websearch/provider`), none by default.
   websearchProviders?: Resolvable<unknown[]>
+  // Feature flags `GET /api/experimental/flag` reports on; every other flag is off.
+  flags?: string[]
   // MCP servers. A list serves every workspace; a function receives the requested directory.
   mcp?: unknown[] | ((directory: string) => unknown[])
   // Connect/disconnect record the server's new status in that workspace (`connected`/`disabled`); the hook may return
@@ -973,9 +975,11 @@ function mockHandlers(
           Effect.sync(() => ({ location: location(config), data: resolve(config.websearchProviders ?? []) })),
         // No scenario signs in to an OpenCode Console workspace, so none has usage limits.
         usageLimits: () => Effect.succeed({ location: location(config), data: null }),
-        // No scenario turns on a feature flag, so every flag is off.
         flagList: (ctx) =>
-          Effect.sync(() => ({ location: location(config, requestDirectory(config, ctx.request)), data: {} })),
+          Effect.sync(() => ({
+            location: location(config, requestDirectory(config, ctx.request)),
+            data: Object.fromEntries((config.flags ?? []).map((key) => [key, true])),
+          })),
         // No scenario runs background jobs (Code Mode scripts or subagent work), so none is running.
         jobList: () => Effect.succeed({ data: [] }),
         automationList: (ctx) =>

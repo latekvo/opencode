@@ -129,6 +129,7 @@ type TimelineServerInput = Partial<
     | "onPermissionReply"
     | "shellCommands"
     | "shellOutput"
+    | "flags"
   >
 >
 

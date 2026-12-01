@@ -19911,6 +19911,9 @@
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
+              "sticky_prompt": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {

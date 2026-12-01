@@ -1457,6 +1457,7 @@ declare module "opencode:plugin" {
       sqlite_fts?: boolean
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
+      sticky_prompt?: boolean
       video_generate?: boolean | {
         model?: string | {
           providerID: string

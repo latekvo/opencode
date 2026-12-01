@@ -26,6 +26,8 @@ import {
 import { createStore, reconcile } from "solid-js/store"
 import { Key } from "@solid-primitives/keyed"
 import { createMediaQuery } from "@solid-primitives/media"
+import { createResizeObserver } from "@solid-primitives/resize-observer"
+import { createAnimatedPresence } from "@/runtime/animated-presence"
 import type { createTimelineProjection } from "./projection"
 import { observeElementOffsetReconnectAware } from "./observe-element-offset"
 import { filterVirtualIndexes } from "./virtual-items"
@@ -46,7 +48,7 @@ import {
   type ColdMountEvent,
   type ColdMountSample,
 } from "./cold-mount"
-import { prefersReducedMotion } from "@opencode/ui/motion"
+import { frameLoop, prefersReducedMotion } from "@opencode/ui/motion"
 import { holdLandingWidth } from "@/shell/panel-motion"
 import type { TimelineFollow } from "./follow"
 import {
@@ -132,6 +134,8 @@ type Input = {
   /** Pages the timeline for keys pressed outside it, such as PageUp in the composer. */
   setPage?: (fn: (direction: 1 | -1) => void) => void
   reveal?: TimelineRouteReveal
+  /** Whether the latest prompt pins to the top of the view while its row is above it. */
+  stickyPrompt?: (messageID: string) => boolean
 }
 
 /** A tool call the route asks this timeline to open on; `consume` marks its history entry attempted. */
@@ -146,6 +150,7 @@ type ViewProps = {
   bottomSpacer?: JSX.Element
   deferred: (row: TimelineRow.TimelineRow) => boolean
   renderRow: (row: Accessor<TimelineRow.TimelineRow>, onSizeChange?: () => void) => JSX.Element
+  stickyPrompt?: (messageID: string) => JSX.Element
 }
 
 export function createTimelineVirtualizer(input: Input) {
@@ -216,12 +221,18 @@ export function createTimelineVirtualizer(input: Input) {
     return (index: number) => keys[index] ?? `removed:${index}`
   })
 
+  // Rows mounted out of view so they are measured before a glide crosses them.
+  const [premeasured, setPremeasured] = createSignal<number[]>([], {
+    equals: (previous, next) => previous.length === next.length && previous.every((index, at) => index === next[at]),
+  })
+
   const rangeExtractor = createMemo(() => {
     const id = input.projection.activeMessageID()
     const active = id ? (input.projection.messageLastRowIndex().get(id) ?? -1) : -1
     const initialTail = coldTailOnly() && input.follow.following()
     const anchor = input.follow.anchor()
     const anchored = anchor ? rowKeys().indexOf(anchor.key) : -1
+    const extra = premeasured()
 
     return (range: Range) => {
       // Batch a bounded cheap suffix, but stop before unknown/large content.
@@ -249,7 +260,7 @@ export function createTimelineVirtualizer(input: Input) {
         : defaultRangeExtractor({ ...range, overscan: 2 })
 
       return filterVirtualIndexes(
-        [...new Set([...indexes, ...[active, anchored].filter((index) => index >= 0)])].sort((a, b) => a - b),
+        [...new Set([...indexes, ...extra, ...[active, anchored].filter((index) => index >= 0)])].sort((a, b) => a - b),
         range.count,
       )
     }
@@ -291,6 +302,8 @@ export function createTimelineVirtualizer(input: Input) {
   let scrollHeld = false
   let heldScroll: (() => void) | undefined
   const [headerHeight, setHeaderHeight] = createSignal(48)
+  // Revealed prompts sit below the solid header and its 16px fade. The latest prompt pins there.
+  const promptLine = () => (input.showHeader() ? headerHeight() + 16 : 0)
 
   const virtualizer = createVirtualizer<HTMLDivElement, HTMLDivElement>({
     get count() {
@@ -412,9 +425,8 @@ export function createTimelineVirtualizer(input: Input) {
     get paddingEnd() {
       return tailSize()
     },
-    // Revealed prompts sit below the solid header and its 16px fade.
     get scrollPaddingStart() {
-      return input.showHeader() ? headerHeight() + 16 : 0
+      return promptLine()
     },
     get rangeExtractor() {
       return rangeExtractor()
@@ -628,8 +640,99 @@ export function createTimelineVirtualizer(input: Input) {
   })
 
   function prepareNavigation() {
+    stopGlide()
     input.follow.dispatch({ type: "release" })
     flushTouchAdjustment()
+  }
+
+  const promptIndex = createMemo(() => {
+    const id = input.projection.activeMessageID()
+
+    if (!id || !input.stickyPrompt?.(id)) return -1
+
+    return rows().findLastIndex((row) => Predicate.isTagged(row, "UserMessage") && row.userMessageID === id)
+  })
+
+  const [stuckPrompt, setStuckPrompt] = createSignal<string>()
+
+  // Runs on every scroll, so it reads the measurements and the last scroll event's offset, never layout.
+  function checkPrompt() {
+    untrack(() => {
+      const item = virtualizer.measurementsCache[promptIndex()]
+      const above = !!item && !coldHidden() && item.start - rendering.scrollAdjustment - scrollTop < promptLine() - 1
+
+      setStuckPrompt(above ? input.projection.activeMessageID() : undefined)
+    })
+  }
+
+  createEffect(
+    on([promptIndex, promptLine, coldHidden, () => virtualizer.getTotalSize(), () => rendering.scrollAdjustment], () =>
+      checkPrompt(),
+    ),
+  )
+
+  let glide: (() => void) | undefined
+
+  // The reader's own scroll, or another navigation, takes over.
+  function stopGlide() {
+    glide?.()
+    glide = undefined
+    setPremeasured([])
+  }
+
+  // Eases the latest prompt back to where Previous message lands it.
+  function revealPrompt() {
+    const index = promptIndex()
+    const root = listRoot()
+
+    if (!active() || !root || index < 0) return
+    prepareNavigation()
+    input.follow.dispatch({ type: "detach" })
+    input.onUserScroll(root)
+
+    if (prefersReducedMotion()) return virtualizer.scrollToIndex(index, { align: "start" })
+    let frames = 0
+    let target = 0
+    let distance: number | undefined
+    let duration = 0
+    let elapsed = 0
+    glide = frameLoop.add((dt) => {
+      if (distance === undefined) {
+        // Like Jump to latest, only the final screen glides: crossing a long reply would stream every row through the
+        // virtualizer. Every row the glide shows, from the two the range keeps above the landing view, mounts out of
+        // view first, so none is measured while the view moves.
+        const items = virtualizer.measurementsCache
+        const prompt = items[index]!.start
+        const top = items.findLastIndex((item) => item.start <= prompt - promptLine())
+        const end = items.findIndex((item) => item.start >= prompt + root.clientHeight)
+        const before = premeasured()
+        setPremeasured(items.slice(Math.max(0, top - 2), end < 0 ? undefined : end).map((item) => item.index))
+
+        // A row smaller than its estimate brings the next one into the screen, to mount in the next frame.
+        if (premeasured() !== before && ++frames < 5) return true
+        // Rows measured above a view at the end keep it there, which reads as arriving there and resumes following.
+        input.follow.dispatch({ type: "detach" })
+        target = virtualizer.getOffsetForIndex(index, "start")?.[0] ?? 0
+        distance = Math.min(root.scrollTop - target, root.clientHeight)
+        duration = 0.2 + (0.25 * Math.abs(distance)) / root.clientHeight
+        virtualizer.scrollToOffset(target + distance)
+        // The virtualizer otherwise renders the rows there from the next scroll event, a frame late.
+        reportOffset?.(root.scrollTop, true)
+
+        return true
+      }
+
+      elapsed = Math.min(duration, elapsed + dt)
+      const t = elapsed / duration
+      virtualizer.scrollToOffset(target + distance * (t < 0.5 ? 1 - 4 * t ** 3 : (2 - 2 * t) ** 3 / 2))
+
+      if (elapsed < duration) return true
+      stopGlide()
+      // Holds the prompt there while the rows around it finish measuring.
+      virtualizer.scrollToIndex(index, { align: "start" })
+
+      return false
+    })
   }
 
   function flushTouchAdjustment() {
@@ -708,6 +811,7 @@ export function createTimelineVirtualizer(input: Input) {
       const root = listRoot()
 
       if (!active() || !root?.isConnected) return
+      stopGlide()
       flushTouchAdjustment()
       input.follow.dispatch({ type: "follow" })
 
@@ -910,6 +1014,7 @@ export function createTimelineVirtualizer(input: Input) {
         dispatchCold(value ? ACTIVATED : DEACTIVATED)
 
         if (value) return
+        stopGlide()
         // A view that goes inactive mid-touch never sees its finger lift; its translation would outlive the gesture.
         clearTouchTarget()
         flushTouchAdjustment()
@@ -955,6 +1060,7 @@ export function createTimelineVirtualizer(input: Input) {
   // the end must stop following, even though the resulting position still looks like the end.
   // Only an upward intent reads the scroll range, as content that does not overflow cannot move.
   function dispatchIntent(upward: boolean) {
+    stopGlide()
     const root = listRoot()
     intentEvent.upward = upward
     intentEvent.overflow = upward && !!root && root.scrollHeight - root.clientHeight > MIN_OVERFLOW
@@ -973,6 +1079,7 @@ export function createTimelineVirtualizer(input: Input) {
     const touch = event.touches[0]
 
     if (!active() || !touch) return
+    stopGlide()
     input.onUserScroll(event.target)
     lastTouchY = touch.clientY
     const root = listRoot()
@@ -1035,6 +1142,7 @@ export function createTimelineVirtualizer(input: Input) {
   // drag autoscrolls on Windows and Linux.
   const handleListPointerDown = (event: PointerEvent) => {
     if (!active() || event.button === 2) return
+    stopGlide()
     input.onUserScroll(event.target)
     input.follow.dispatch(pointerDownEvent)
   }
@@ -1092,6 +1200,7 @@ export function createTimelineVirtualizer(input: Input) {
     scrollEvent.scrollTop = scrollTop
     scrollEvent.maxScroll = maxScroll
     input.follow.dispatch(scrollEvent)
+    checkPrompt()
     dispatchCold(CHECK_REQUESTED)
     input.onScheduleScrollState(root)
     input.onHistoryScroll()
@@ -1175,6 +1284,25 @@ export function createTimelineVirtualizer(input: Input) {
       )
     }
 
+    const stickyTop = () => (input.showHeader() ? "var(--session-header-height, 48px)" : "0px")
+    const [band, setBand] = createSignal<HTMLDivElement>()
+    const [bandHeight, setBandHeight] = createSignal(0)
+    // Keeps the prompt it showed through its exit.
+    const pinned = createAnimatedPresence(stuckPrompt, () => band() ?? null, input.sessionKey)
+    // Sticky headers in the rows stack below the band, and the header's fade moves below it.
+    createResizeObserver(band, (_rect, _element, entry) => setBandHeight(entry.borderBoxSize[0]?.blockSize ?? 0))
+    // As for a row leaving the mounted range, the viewport takes focus without scrolling. Focus rescue would move it
+    // to a control in a row and scroll the timeline away from the prompt.
+    createEffect(
+      on(
+        pinned.show,
+        (show) => {
+          if (!show && band()?.contains(document.activeElement)) listRoot()?.focus({ preventScroll: true })
+        },
+        { defer: true },
+      ),
+    )
+
     return (
       <div ref={setViewRoot} class="relative w-full h-full min-w-0">
         <div
@@ -1233,8 +1361,31 @@ export function createTimelineVirtualizer(input: Input) {
             if (window.getSelection()?.toString()) input.follow.dispatch({ type: "detach" })
           }}
           class="relative min-w-0 w-full h-full"
-          style={{ "--sticky-accordion-top": input.showHeader() ? "var(--session-header-height, 48px)" : "0px" }}
+          style={{ "--sticky-accordion-top": `calc(${stickyTop()} + ${stuckPrompt() ? bandHeight() : 0}px)` }}
         >
+          <Show when={props.stickyPrompt && pinned.present() && pinned.value()} keyed>
+            {(id) => (
+              <div class="sticky z-[25] h-0" style={{ top: stickyTop() }}>
+                <div
+                  ref={setBand}
+                  data-slot="session-sticky-prompt"
+                  class="absolute inset-x-0 top-0 bg-v2-background-bg-base pb-2 motion-reduce:animate-none"
+                  classList={{
+                    "pt-4": input.showHeader(),
+                    "pt-2": !input.showHeader(),
+                    // Slides out from under the header, so it reads as the prompt that just scrolled up, held there.
+                    "animate-in fade-in slide-in-from-top-2 duration-200 ease-[cubic-bezier(.2,.8,.2,1)]":
+                      pinned.animate() && pinned.show(),
+                    "animate-out fade-out slide-out-to-top-2 fill-mode-forwards duration-150 ease-[cubic-bezier(.4,0,1,1)]":
+                      pinned.animate() && !pinned.show(),
+                  }}
+                  inert={!pinned.show()}
+                >
+                  {props.stickyPrompt!(id)}
+                </div>
+              </div>
+            )}
+          </Show>
           <Show when={input.showHeader()} fallback={<div aria-hidden="true" class="h-4 md:hidden" />}>
             {props.headerInset}
           </Show>
@@ -1296,6 +1447,7 @@ export function createTimelineVirtualizer(input: Input) {
 
     while (cache.size > 16) cache.delete(cache.keys().next().value!)
     dispatchCold(DISPOSED)
+    stopGlide()
 
     if (active()) {
       input.setScrollRef(undefined)
@@ -1316,6 +1468,7 @@ export function createTimelineVirtualizer(input: Input) {
       },
     },
     revealPart,
+    revealPrompt,
     View,
   }
 }

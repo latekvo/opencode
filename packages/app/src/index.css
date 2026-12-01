@@ -272,6 +272,12 @@
     scroll-padding-block-start: calc(var(--sticky-accordion-top, 0px) + 16px);
   }
 
+  /* The pinned prompt sits inside the padding above. Its focus target moves below all of it, or focusing it would
+     scroll the timeline to center it. */
+  [data-slot="session-sticky-prompt"] * {
+    scroll-margin-block: calc(-16px - var(--sticky-accordion-top, 0px)) calc(16px + var(--sticky-accordion-top, 0px));
+  }
+
   /* The review panel's visible width, which the header fade below tracks while the panel animates. Its fixed-width
      content holds nothing else that reads it. */
   #review-panel,

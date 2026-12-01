@@ -661,6 +661,174 @@ test("takes a reader scrolled up short of the jump button to their submitted pro
   }
 })
 
+test("pins the latest prompt below the header and glides back to it when pressed", async ({ page }) => {
+  const text = "Explain each step of the refactor so the latest prompt stays in view while its long reply scrolls."
+  await setupTimeline(page, {
+    flags: ["sticky_prompt"],
+    settings: { timelineDetail: timelinePresets[2].value },
+    // Opened at its end, so the rows the glide crosses, and the long reply above the prompt, have never rendered.
+    messages: [
+      userMessage([userText("An earlier question.", { id: "prt_sticky_earlier_text" })], {
+        id: "msg_0900_sticky_earlier",
+        created: 1699999990000,
+      }),
+      assistantMessage([textPart("prt_sticky_earlier_reply", "An earlier answer.\n\n".repeat(40))], {
+        id: "msg_0901_sticky_earlier",
+        parentID: "msg_0900_sticky_earlier",
+        created: 1699999991000,
+      }),
+      userMessage([userText(text, { id: "prt_sticky_prompt_text" })]),
+      assistantMessage([
+        ...Array.from({ length: 80 }, (_, index) =>
+          toolPart(
+            `prt_sticky_shell_${String(index).padStart(2, "0")}`,
+            "shell",
+            "completed",
+            { command: `echo ${index}` },
+            { output: "ok" },
+          ),
+        ),
+        ...Array.from({ length: 30 }, (_, index) =>
+          textPart(
+            `prt_sticky_reply_${String(index).padStart(2, "0")}`,
+            `Step ${index}.\n\n${"Following explanation.\n\n".repeat(5)}`,
+          ),
+        ),
+      ]),
+    ],
+  })
+
+  const scroller = page.locator('[data-slot="session-timeline-scroll"] > [data-scrollable]')
+  const band = page.locator('[data-slot="session-sticky-prompt"]')
+  const pinned = page.getByRole("button", { name: `Scroll to prompt: ${text}` })
+  const prompt = page.locator('[data-timeline-row="UserMessage"]').filter({ hasText: text })
+  const top = (locator: Locator) => locator.evaluate((element) => element.getBoundingClientRect().top)
+  const scrolled = () => scroller.evaluate((element) => element.scrollTop)
+  await expect(page.locator("[data-timeline-virtual-content]")).toHaveCSS("visibility", "visible")
+  await expect(pinned).toBeVisible()
+  await expect(prompt).not.toBeInViewport()
+
+  // Where the prompt rests once it has slid in.
+  await band.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)))
+  const landing = await top(pinned)
+  // Every frame, how far the content at the top third of the view moved. And on each scroll, before the timeline
+  // renders rows for it, whether the frame just painted had rows across the whole view.
+
+  const frames = await scroller.evaluateHandle((viewport) => {
+    const box = viewport.getBoundingClientRect()
+    const third = box.top + viewport.clientHeight / 3
+
+    const rows = () =>
+      [...viewport.querySelectorAll<HTMLElement>("[data-timeline-key]")].map((row) => {
+        const rect = row.getBoundingClientRect()
+
+        return { key: row.dataset.timelineKey!, top: rect.top, bottom: rect.bottom }
+      })
+
+    const samples: ReturnType<typeof rows>[] = []
+    const painted: boolean[] = []
+    let last = viewport.scrollTop
+
+    const check = (event: Event) => {
+      if (event.target !== viewport) return
+
+      // From the jump to the final screen on: before it, the view rests at the end, below the last row.
+      if (!painted.length && last - viewport.scrollTop < viewport.clientHeight / 2) {
+        last = viewport.scrollTop
+
+        return
+      }
+
+      const reach = rows()
+        .sort((a, b) => a.top - b.top)
+        .reduce((reach, row) => (row.top <= reach + 1 ? Math.max(reach, row.bottom) : reach), box.top)
+
+      painted.push(reach >= box.bottom - 1)
+    }
+
+    document.addEventListener("scroll", check, { capture: true })
+
+    const sample = () => {
+      samples.push(rows())
+      frame = requestAnimationFrame(sample)
+    }
+
+    let frame = requestAnimationFrame(sample)
+
+    return {
+      stop: () => {
+        cancelAnimationFrame(frame)
+        document.removeEventListener("scroll", check, { capture: true })
+
+        return {
+          painted,
+          steps: samples.slice(1).map((now, index) => {
+            const seen = samples[index]!.findLast((row) => row.top <= third)
+            const moved = seen && now.find((row) => row.key === seen.key)
+
+            return moved ? moved.top - seen.top : undefined
+          }),
+        }
+      },
+    }
+  })
+
+  const resting = await scrolled()
+  // From the keyboard, so focus rescue would scroll to whatever it picks once the pinned prompt goes.
+  await scroller.focus()
+  await page.keyboard.press("Tab")
+  await expect(pinned).toBeFocused()
+  // Focus leaves the timeline where it is, though the pinned prompt sits in the scroll padding it adds.
+  expect(await scrolled()).toBe(resting)
+  await page.keyboard.press("Enter")
+
+  await expect(band).toHaveCount(0)
+  await expect(scroller).toBeFocused()
+  const result = await frames.evaluate((value) => value.stop())
+  await frames.dispose()
+  // From the jump to the final screen on, no frame shows a gap.
+  expect(result.painted.length).toBeGreaterThan(4)
+  expect(result.painted.every(Boolean)).toBe(true)
+  // A glide, not a jump: past that one jump, the content moves down through several frames and never back, speeding
+  // up from rest and slowing down before it stops.
+  const jump = result.steps.indexOf(undefined)
+  expect(jump).toBeGreaterThanOrEqual(0)
+  const steps = result.steps.slice(jump + 1).map((step) => step!)
+  const moves = steps.filter((step) => step > 0)
+  const fastest = Math.max(...moves)
+  expect(steps.every((step) => step >= 0)).toBe(true)
+  expect(moves.length).toBeGreaterThan(4)
+  expect(moves[0]!).toBeLessThan(fastest / 4)
+  expect(moves.at(-1)!).toBeLessThan(fastest / 4)
+  expect(moves.slice(-3).reduce((sum, move) => sum + move, 0)).toBeLessThan(fastest)
+  // The prompt lands where it was pinned.
+  expect(await top(prompt.locator('[data-slot="user-message-text"]'))).toBeCloseTo(landing, 0)
+
+  // Open the group and put its top above the view, so its header sticks below the pinned prompt rather than under it.
+  const group = page.locator('[data-component="collapsed-tool-group"]')
+  const header = group.locator(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
+  await header.click()
+  await expect(header).toHaveAttribute("aria-expanded", "true")
+  await group.evaluate((element) => {
+    const viewport = element.closest<HTMLElement>(".scroll-view__viewport")!
+    viewport.scrollTop += element.getBoundingClientRect().top - viewport.getBoundingClientRect().top + 300
+  })
+  await expect(pinned).toBeVisible()
+  await expect
+    .poll(async () => {
+      const box = await header.boundingBox()
+      const below = await band.evaluate((element) => element.getBoundingClientRect().bottom)
+
+      const hit = await page.evaluate(
+        ({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-slot="collapsible-trigger"]') !== null,
+        { x: box!.x + box!.width / 2, y: box!.y + 1 },
+      )
+
+      return { gap: Math.round(box!.y - below), hit }
+    })
+    .toEqual({ gap: 0, hit: true })
+})
+
 async function captureCardEdges(page: Page, card: Locator) {
   const box = await card.boundingBox()
 
