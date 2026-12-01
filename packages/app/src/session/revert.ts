@@ -278,6 +278,19 @@ export function createSessionRevert(input: {
     return { type: "undo-rewind.succeeded", attempt, ...snapshot(sessionID) }
   }
 
+  // Interrupt acknowledges before the execution settles, so the start of an answer may still be on its way, and a
+  // prompt sent meanwhile is the latest one.
+  async function revertUnanswered(sessionID: string, message: SessionMessageUser) {
+    await server.api.experimental.session.wait({ sessionID })
+
+    if (selectUnansweredPrompt(data.session.message.list(sessionID))?.id !== message.id) return false
+    // The model called no tool, so any file that changed meanwhile is the user's own edit.
+    await server.api.session.revert.stage({ sessionID, messageID: message.id, files: false })
+    await server.api.session.revert.commit({ sessionID })
+
+    return true
+  }
+
   return {
     to: (messageID: string, sessionID = input.session.identity.params.id) =>
       request(sessionID, (id) => ({
@@ -292,20 +305,35 @@ export function createSessionRevert(input: {
      */
     takeBack: async (sessionID: string) => {
       const target = { composer: prompt.capture(), directory: location().directory }
-      // Interrupt acknowledges before the execution settles, so the start of an answer may still be on its way.
-      await server.api.experimental.session.wait({ sessionID })
       const message = selectUnansweredPrompt(data.session.message.list(sessionID))
 
       if (!message) return
+
+      const draft = {
+        prompt: clonePrompt(target.composer.current()),
+        cursor: target.composer.cursor(),
+        context: target.composer.context.items().map((item) => ({ ...item })),
+      }
+
       // The commit releases the prompt's blob refs, so the draft takes local copies of its media first.
       const restored = await pinPromptMedia(messageDraft(message, target.directory))
-      // The model called no tool, so any file that changed meanwhile is the user's own edit.
-      await server.api.session.revert.stage({ sessionID, messageID: message.id, files: false })
-      await server.api.session.revert.commit({ sessionID })
-      restore(target, message, restored)
 
-      if (input.session.identity.params.id === sessionID)
-        input.setActiveMessage(selectCursorAfterRevert(snapshot(sessionID), message.id))
+      // Settling and reverting wait on the server's worktree snapshots, so the prompt comes back first. If they find
+      // an answer or fail, the earlier draft returns, unless the prompt was edited or sent since.
+      restore(target, message, restored)
+      const shown = { prompt: target.composer.current(), context: target.composer.context.items() }
+      const taken = await revertUnanswered(sessionID, message).catch(() => false)
+
+      if (taken) {
+        if (input.session.identity.params.id === sessionID)
+          input.setActiveMessage(selectCursorAfterRevert(snapshot(sessionID), message.id))
+
+        return
+      }
+
+      if (target.composer.current() !== shown.prompt || target.composer.context.items() !== shown.context) return
+      target.composer.set(draft.prompt, draft.cursor ?? promptLength(draft.prompt))
+      target.composer.context.replace(draft.context)
     },
     undo: () =>
       request(input.session.identity.params.id, (id) => ({

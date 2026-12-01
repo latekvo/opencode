@@ -341,7 +341,8 @@ test("a blank Enter leaves the running session alone while Stop still interrupts
   expect(mock.prompts).toEqual([])
 })
 
-test("stopping before the model answers takes the prompt back, as in the TUI", async ({ page }) => {
+// Opens a running session whose latest prompt has only reasoning so far, and holds the wait for it to settle.
+async function openUnanswered(page: Page) {
   const mock = createQueueMock(
     [],
     [
@@ -358,6 +359,7 @@ test("stopping before the model answers takes the prompt back, as in the TUI", a
   )
 
   const view = await openQueue(page, mock)
+  const settle = await holdRoute(page, new RegExp(`/api/experimental/session/${sessionID}/wait(\\?|$)`))
   const requests: string[] = []
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname
@@ -370,10 +372,39 @@ test("stopping before the model answers takes the prompt back, as in the TUI", a
   })
 
   await expect(userRow(page, "msg_queue_unanswered")).toBeVisible()
-  await view.input.press("Escape")
 
+  return { mock, view, requests, settle }
+}
+
+test("stopping before the model answers takes the prompt back before the session settles", async ({ page }) => {
+  const { view, requests, settle } = await openUnanswered(page)
+
+  await view.input.press("Escape")
+  await settle.arrived
+  await expect(view.input).toHaveText("Reword this prompt")
+  expect(requests).toEqual(["/interrupt", "/wait"])
+
+  settle.release()
   await expect.poll(() => requests).toEqual(["/interrupt", "/wait", "/revert/stage", "/revert/commit"])
   await expect(view.input).toHaveText("Reword this prompt")
+})
+
+test("an answer that arrives while Stop settles keeps the prompt in the session", async ({ page }) => {
+  const { mock, view, requests, settle } = await openUnanswered(page)
+
+  await view.input.press("Escape")
+  await settle.arrived
+  await expect(view.input).toHaveText("Reword this prompt")
+
+  const answer = { sessionID, assistantMessageID: "msg_queue_thinking", ordinal: 0 }
+  mock.emit("session.text.started", answer)
+  mock.emit("session.text.ended", { ...answer, text: "Answered after all" })
+  await expect(page.getByText("Answered after all")).toBeVisible()
+  settle.release()
+
+  await expect(view.input).toHaveText("")
+  expect(requests).toEqual(["/interrupt", "/wait"])
+  await expect(userRow(page, "msg_queue_unanswered")).toBeVisible()
 })
 
 test.describe("touch keyboard", () => {
