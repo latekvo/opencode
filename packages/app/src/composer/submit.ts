@@ -72,6 +72,15 @@ function inTurn<T>(sessionID: string, send: (turn: Turn) => Promise<T>) {
   return sending
 }
 
+/** Takes the next place in the session's send order: the session's later sends leave only once `work` settles. */
+export function holdSends<T>(sessionID: string, work: () => Promise<T>) {
+  return inTurn(sessionID, async (turn) => {
+    if (turn.before) await turn.before
+
+    return work()
+  })
+}
+
 /** What a cancelled send fails with: Stop pressed while its request still waited on the gate. */
 const CANCELLED = new Error("The send was cancelled before its request left.")
 

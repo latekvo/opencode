@@ -364,7 +364,7 @@ async function openUnanswered(page: Page) {
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname
 
-    const step = ["/interrupt", "/wait", "/revert/stage", "/revert/commit"].find((suffix) =>
+    const step = ["/interrupt", "/wait", "/revert/stage", "/revert/commit", "/prompt"].find((suffix) =>
       path.endsWith(`/${sessionID}${suffix}`),
     )
 
@@ -387,6 +387,22 @@ test("stopping before the model answers takes the prompt back before the session
   settle.release()
   await expect.poll(() => requests).toEqual(["/interrupt", "/wait", "/revert/stage", "/revert/commit"])
   await expect(view.input).toHaveText("Reword this prompt")
+})
+
+test("a prompt sent from the taken-back text leaves only after the revert commits", async ({ page }) => {
+  const { mock, view, requests, settle } = await openUnanswered(page)
+
+  await view.input.press("Escape")
+  await settle.arrived
+  await expect(view.input).toHaveText("Reword this prompt")
+  await view.input.pressSequentially(" again")
+  await view.input.press("Enter")
+  await expect(view.input).toHaveText("")
+
+  settle.release()
+  // Committed after it, the revert would remove the new prompt along with the old one.
+  await expect.poll(() => requests).toEqual(["/interrupt", "/wait", "/revert/stage", "/revert/commit", "/prompt"])
+  expect(mock.prompts.map((prompt) => prompt.text)).toEqual(["Reword this prompt again"])
 })
 
 test("an answer that arrives while Stop settles keeps the prompt in the session", async ({ page }) => {
