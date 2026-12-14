@@ -21,6 +21,7 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
+import { SessionSchema } from "@opencode/core/session/schema"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -51,84 +52,114 @@ const it = testEffect(
   ),
 )
 
+const withRenamedFile = <A, E>(
+  body: (input: {
+    directory: string
+    original: string
+    renamed: string
+    sessionID: SessionSchema.ID
+    messageID: SessionMessage.ID
+  }) => Effect.Effect<A, E, Session.Service>,
+) =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const directory = path.join(tmp.path, "project")
+    const original = path.join(directory, "old name.txt")
+    const renamed = path.join(directory, "new name.txt")
+    yield* Effect.promise(async () => {
+      await fs.mkdir(directory)
+      await Bun.write(original, "Preserve this content.\n")
+      await Bun.write(path.join(directory, "unrelated.txt"), "Unrelated content.\n")
+      await $`git init -q`.cwd(directory).quiet()
+      await $`git -c core.fsmonitor=false add .`.cwd(directory).quiet()
+    })
+
+    const session = yield* Session.Service
+    const database = yield* Database.Service
+    const bus = yield* Bus.Service
+    const created = yield* session.create({ location: { directory: AbsolutePath.make(directory) } })
+    const prompt = yield* session.prompt({ sessionID: created.id, text: "Rename the file", resume: false })
+    yield* SessionInbox.promote(database.db, bus, created.id, "steer")
+
+    return yield* Effect.gen(function* () {
+      const plugins = yield* Plugin.Service
+      yield* plugins.awaitActivation
+      const snapshot = yield* Snapshot.Service
+      const before = yield* snapshot.capture()
+      if (!before) throw new Error("Initial snapshot missing")
+      const assistantMessageID = SessionMessage.ID.create()
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID: created.id,
+        assistantMessageID,
+        agent: Agent.defaultID,
+        model: { id: Model.ID.make("test-model"), providerID: Provider.ID.make("test-provider") },
+        snapshot: before,
+        started: 0,
+      })
+      yield* Effect.promise(() => fs.rename(original, renamed))
+      const after = yield* snapshot.capture()
+      if (!after) throw new Error("Renamed snapshot missing")
+      yield* bus.publish(SessionEvent.Step.Ended, {
+        sessionID: created.id,
+        assistantMessageID,
+        finish: "stop",
+        cost: Money.USD.zero,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        snapshot: after,
+        files: yield* snapshot.files({ from: before, to: after }),
+      })
+      return yield* body({ directory, original, renamed, sessionID: created.id, messageID: prompt.id })
+    }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
+  })
+
 describe("Session.revert files", () => {
   it.live(
     "undoes and restores a file rename without losing either path",
     () =>
-      Effect.gen(function* () {
-        const tmp = yield* tmpdirScoped()
-        const directory = path.join(tmp.path, "project")
-        const original = path.join(directory, "old name.txt")
-        const renamed = path.join(directory, "new name.txt")
-        yield* Effect.promise(async () => {
-          await fs.mkdir(directory)
-          await Bun.write(original, "Preserve this content.\n")
-          await Bun.write(path.join(directory, "unrelated.txt"), "Unrelated content.\n")
-          await $`git init -q`.cwd(directory).quiet()
-          await $`git -c core.fsmonitor=false add .`.cwd(directory).quiet()
-        })
-
-        const session = yield* Session.Service
-        const database = yield* Database.Service
-        const bus = yield* Bus.Service
-        const created = yield* session.create({ location: { directory: AbsolutePath.make(directory) } })
-        const prompt = yield* session.prompt({ sessionID: created.id, text: "Rename the file", resume: false })
-        yield* SessionInbox.promote(database.db, bus, created.id, "steer")
-
-        yield* Effect.gen(function* () {
-          const plugins = yield* Plugin.Service
-          yield* plugins.awaitActivation
-          const snapshot = yield* Snapshot.Service
-          const before = yield* snapshot.capture()
-          if (!before) throw new Error("Initial snapshot missing")
-          const assistantMessageID = SessionMessage.ID.create()
-          yield* bus.publish(SessionEvent.Step.Started, {
-            sessionID: created.id,
-            assistantMessageID,
-            agent: Agent.defaultID,
-            model: { id: Model.ID.make("test-model"), providerID: Provider.ID.make("test-provider") },
-            snapshot: before,
-            started: 0,
-          })
-          yield* Effect.promise(() => fs.rename(original, renamed))
-          const after = yield* snapshot.capture()
-          if (!after) throw new Error("Renamed snapshot missing")
-          yield* bus.publish(SessionEvent.Step.Ended, {
-            sessionID: created.id,
-            assistantMessageID,
-            finish: "stop",
-            cost: Money.USD.zero,
-            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-            snapshot: after,
-            files: yield* snapshot.files({ from: before, to: after }),
-          })
-
-          yield* Effect.promise(() => Bun.write(path.join(directory, "unrelated.txt"), "Keep this later edit.\n"))
-          const reverted = yield* session.revert.stage({ sessionID: created.id, messageID: prompt.id })
+      withRenamedFile((input) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          yield* Effect.promise(() => Bun.write(path.join(input.directory, "unrelated.txt"), "Keep this later edit.\n"))
+          const reverted = yield* session.revert.stage({ sessionID: input.sessionID, messageID: input.messageID })
           expect({
-            original: yield* Effect.promise(() => Bun.file(original).exists()),
-            renamed: yield* Effect.promise(() => Bun.file(renamed).exists()),
+            original: yield* Effect.promise(() => Bun.file(input.original).exists()),
+            renamed: yield* Effect.promise(() => Bun.file(input.renamed).exists()),
           }).toEqual({ original: true, renamed: false })
-          expect(yield* Effect.promise(() => Bun.file(original).text())).toBe("Preserve this content.\n")
+          expect(yield* Effect.promise(() => Bun.file(input.original).text())).toBe("Preserve this content.\n")
           expect(reverted.files?.map((file) => [file.file, file.status])).toEqual([
             ["new name.txt", "deleted"],
             ["old name.txt", "added"],
           ])
-          expect(yield* Effect.promise(() => Bun.file(path.join(directory, "unrelated.txt")).text())).toBe(
+          expect(yield* Effect.promise(() => Bun.file(path.join(input.directory, "unrelated.txt")).text())).toBe(
             "Keep this later edit.\n",
           )
 
-          yield* session.revert.clear(created.id)
-          expect(yield* Effect.promise(() => Bun.file(original).exists())).toBe(false)
-          expect(yield* Effect.promise(() => Bun.file(renamed).text())).toBe("Preserve this content.\n")
-          expect(yield* Effect.promise(() => Bun.file(path.join(directory, "unrelated.txt")).text())).toBe(
+          yield* session.revert.clear(input.sessionID)
+          expect(yield* Effect.promise(() => Bun.file(input.original).exists())).toBe(false)
+          expect(yield* Effect.promise(() => Bun.file(input.renamed).text())).toBe("Preserve this content.\n")
+          expect(yield* Effect.promise(() => Bun.file(path.join(input.directory, "unrelated.txt")).text())).toBe(
             "Keep this later edit.\n",
           )
-          expect((yield* session.get(created.id)).revert).toBeUndefined()
-        }).pipe(Effect.provide(LocationServiceMap.Service.get(created.location)))
-      }),
+          expect((yield* session.get(input.sessionID)).revert).toBeUndefined()
+        }),
+      ),
     // Real Location/plugin startup and Git snapshots can exceed five seconds under CI load.
     { timeout: 15_000 },
+  )
+
+  it.live("keeps an edit made between a text-only and a file revert stage", () =>
+    withRenamedFile((input) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        yield* session.revert.stage({ sessionID: input.sessionID, messageID: input.messageID, files: false })
+        yield* Effect.promise(() => Bun.write(input.renamed, "Keep this edit.\n"))
+        yield* session.revert.stage({ sessionID: input.sessionID, messageID: input.messageID })
+        expect(yield* Effect.promise(() => Bun.file(input.renamed).exists())).toBe(false)
+
+        yield* session.revert.clear(input.sessionID)
+        expect(yield* Effect.promise(() => Bun.file(input.renamed).text())).toBe("Keep this edit.\n")
+      }),
+    ),
   )
 
   it.live(
