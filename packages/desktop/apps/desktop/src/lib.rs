@@ -608,7 +608,7 @@ pub fn run_native() {
     // Only an argument on the app's own scheme is a link (`deep_links`): the value of
     // `--server http://…` isn't one, and a second launch with it still brings the window forward.
     rune::url_schemes([launch::product().scheme()]);
-    if !headless() && !drive && !rune::single_instance(&launch::instance_id()) {
+    if !headless() && !drive && !launch::instance::claim() {
         return launch::trace::finish(0);
     }
     storage::claimed();

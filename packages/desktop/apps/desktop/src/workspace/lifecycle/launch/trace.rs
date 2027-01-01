@@ -35,7 +35,7 @@ pub fn held() -> Option<std::time::Duration> { None }
 pub fn renderer(_name: &'static str) {}
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{begin, drawn, finish, held, poll, renderer};
+pub use native::{begin, drawn, finish, held, poll, relaunched, renderer};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -111,7 +111,7 @@ mod native {
         .any(|key| std::env::var_os(key).is_some())
     }
 
-    fn relaunched() -> bool {
+    pub fn relaunched() -> bool {
         RELAUNCHED.load(Ordering::Acquire) || relaunched_env()
     }
     /// The last frame drawn after `content.live`, until the window has been still for [`STILL`].

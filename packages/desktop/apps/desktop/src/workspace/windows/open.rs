@@ -444,6 +444,8 @@ impl Drop for LaunchPrewarmSlot {
 pub fn launch() {
     let mut prewarm = LaunchPrewarmSlot(LaunchPrewarmState::Cold);
     prewarm.start();
+    #[cfg(target_os = "linux")]
+    let _stalls = crate::launch::hang::watch();
     // Pass the launch `CpuFirst` mode up front so Rune skips its internal macOS Metal prewarm
     // when saved `Renderer::Cpu` (`CpuFirst::Only`) is active; each window also configures
     // `.cpu_first(launch_cpu_first())` through `crate::rune_app`.

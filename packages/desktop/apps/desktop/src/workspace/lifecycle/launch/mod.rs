@@ -7,6 +7,10 @@
 pub(crate) mod boot;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drive;
+#[cfg(target_os = "linux")]
+pub mod hang;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod instance;
 #[cfg(target_os = "windows")]
 pub mod io_trace;
 pub mod last_exit;
