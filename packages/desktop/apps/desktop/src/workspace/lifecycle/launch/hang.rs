@@ -1,8 +1,9 @@
 //! Restarts the app when its UI thread hangs.
 //!
-//! After a GPU fault a Vulkan driver can block for good in the call that drops the lost device,
-//! which the UI thread makes. The window freezes, and once the desktop has closed it the process
-//! lives on unseen: it holds the profile, and takes every later launch without opening a window.
+//! After a GPU fault a Vulkan driver can stop finishing work without reporting the device lost.
+//! Rune draws on the UI thread and waits for an earlier frame there without a time limit. The
+//! window freezes, and once the desktop has closed it the process lives on unseen: it holds the
+//! profile, and takes every later launch without opening a window.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, PoisonError};

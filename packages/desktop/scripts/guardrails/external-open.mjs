@@ -4,6 +4,7 @@
 // (`disallowed-methods`); this check runs it in PR CI without compiling.
 // Flags, outside the wrappers: a method call `.open_url(` / `.open_url_same_tab(`; any path to them
 // (`Tx::open_url(tx, …)`, `rune::Tx::open_url` passed as a value) other than `harness_log::open_url`;
+// not a path through Rune's `open_url` module (`open_url::instance`);
 // and any use of `reveal_in_file_manager`. String literals and comments are not code and are skipped.
 // Runs on Bun or Node >= 18. Usage: node scripts/guardrails/external-open.mjs
 import { readFileSync } from "node:fs";
@@ -18,7 +19,7 @@ const ALLOWED = ["crates/harness-log/", "crates/browser-policy/"];
 const accepts = (f) => !ALLOWED.some((p) => f.startsWith(p));
 const RULES = [
   { re: /\.\s*open_url(_same_tab)?\s*\(/, use: "harness_log::open_url(tx, url)" },
-  { re: /(?<!\bharness_log\s*)::\s*open_url(_same_tab)?\b/, use: "harness_log::open_url(tx, url)" },
+  { re: /(?<!\bharness_log\s*)::\s*open_url(_same_tab)?\b(?!\s*::)/, use: "harness_log::open_url(tx, url)" },
   { re: /\breveal_in_file_manager\b/, use: "harness_log::reveal(path)" },
 ];
 
